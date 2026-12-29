@@ -704,9 +704,11 @@ fn hybrid_kx_component_share_not_offered_by_default() {
         .key_shares
         .as_ref()
         .unwrap();
-    assert_eq!(key_shares.len(), 2);
-    assert_eq!(key_shares[0].group, NamedGroup::X25519MLKEM768);
-    assert_eq!(key_shares[1].group, NamedGroup::secp384r1);
+    // +1 for the fork's GREASE share at the head.
+    assert_eq!(key_shares.len(), 3);
+    assert!(matches!(key_shares[0].group, NamedGroup::Unknown(_)));
+    assert_eq!(key_shares[1].group, NamedGroup::X25519MLKEM768);
+    assert_eq!(key_shares[2].group, NamedGroup::secp384r1);
 }
 
 #[cfg(feature = "aws-lc-rs")]
@@ -731,8 +733,10 @@ fn hybrid_kx_component_share_not_offered_unless_supported_separately() {
         .key_shares
         .as_ref()
         .unwrap();
-    assert_eq!(key_shares.len(), 1);
-    assert_eq!(key_shares[0].group, NamedGroup::X25519MLKEM768);
+    // +1 for the fork's GREASE share at the head.
+    assert_eq!(key_shares.len(), 2);
+    assert!(matches!(key_shares[0].group, NamedGroup::Unknown(_)));
+    assert_eq!(key_shares[1].group, NamedGroup::X25519MLKEM768);
 }
 
 #[test]
@@ -832,6 +836,9 @@ mod key_shares {
             .unwrap()
             .iter()
             .map(|share| share.group)
+            // DriftWorkshop fork: GREASE share prepended (NamedGroup::Unknown);
+            // these tests assert the real shares only.
+            .filter(|group| !matches!(group, NamedGroup::Unknown(_)))
             .collect()
     }
 

@@ -27,9 +27,9 @@ use crate::error::{Error, PeerIncompatible, PeerMisbehaved};
 use crate::hash_hs::HandshakeHashBuffer;
 use crate::log::{debug, trace};
 use crate::msgs::base::Payload;
-use crate::msgs::enums::{Compression, ExtensionType};
+use crate::msgs::enums::{Compression, ExtensionType, NamedGroup};
 use crate::msgs::handshake::{
-    CertificateStatusRequest, ClientExtensions, ClientExtensionsInput, ClientHelloPayload,
+    CertificateStatusRequest, ClientExtensions, ClientExtensionsInput, ClientHelloPayload, KeyShareEntry,
     ClientSessionTicket, ClientTicketRequest, EncryptedClientHello, HandshakeMessagePayload,
     HandshakePayload, HelloRetryRequest, ProtocolName, PskKeyExchangeModes, Random,
     ServerNamePayload, SessionId, SupportedEcPointFormats, SupportedProtocolVersions,
@@ -287,6 +287,28 @@ fn emit_client_hello_for_retry(
         exts.key_shares = Some(key_shares.entries(&config.provider.kx_groups));
     }
 
+    // GREASE (RFC 8701), DriftWorkshop fork: a random 0x?A?A cipher at the
+    // head of cipher_suites (below), a random GREASE group at the head of
+    // supported_groups and key_share (1-byte dummy share), and a GREASE
+    // extension spliced in during encoding (handshake.rs). Values derive
+    // from this hello's random so HRR retries stay consistent within the
+    // hello that carries them and transcript hashing sees the exact bytes.
+    let grease_from = |byte: u8| -> u16 {
+        let concrete = (byte & 0xf0) | 0x0a;
+        ((concrete as u16) << 8) | concrete as u16
+    };
+    let grease_cipher = CipherSuite::Unknown(grease_from(input.random.0[0]));
+    let grease_group = NamedGroup::Unknown(grease_from(input.random.0[1]));
+    if let Some(groups) = &mut exts.named_groups {
+        groups.insert(0, grease_group);
+    }
+    if let Some(shares) = &mut exts.key_shares {
+        shares.insert(
+            0,
+            KeyShareEntry::new(grease_group, vec![0]),
+        );
+    }
+
     if let Some(cookie) = retryreq.and_then(|hrr| hrr.cookie.as_ref()) {
         exts.cookie = Some(cookie.clone());
     }
@@ -360,6 +382,8 @@ fn emit_client_hello_for_retry(
             false => None,
         })
         .collect();
+
+    cipher_suites.insert(0, grease_cipher);
 
     if supported_versions.tls12 {
         // We don't do renegotiation at all, in fact.

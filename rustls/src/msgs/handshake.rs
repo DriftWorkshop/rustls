@@ -1331,6 +1331,47 @@ pub(crate) struct ClientHelloPayload {
     pub(crate) extensions: Box<ClientExtensions<'static>>,
 }
 
+/// GREASE extension splice (RFC 8701), DriftWorkshop fork: insert an empty
+/// extension of a random 0x?A?A type at a random boundary inside the
+/// extensions block just encoded at `ext_start`, patching the block's
+/// total length. Boundaries after a must-be-last extension (pre_shared_key,
+/// encrypted_client_hello*) are excluded. Anything unexpected leaves the
+/// bytes untouched.
+fn grease_insert_extension(bytes: &mut Vec<u8>, ext_start: usize, seed_byte: u8) {
+    fn u16at(bytes: &[u8], at: usize) -> u16 {
+        ((bytes[at] as u16) << 8) | bytes[at + 1] as u16
+    }
+    if bytes.len() < ext_start + 2 {
+        return;
+    }
+    let total = u16at(bytes, ext_start) as usize;
+    let block_start = ext_start + 2;
+    let block_end = block_start + total;
+    if block_end > bytes.len() {
+        return;
+    }
+    let mut bounds = vec![block_start];
+    let mut pos = block_start;
+    while pos + 4 <= block_end {
+        let typ = u16at(bytes, pos);
+        let len = u16at(bytes, pos + 2) as usize;
+        if typ == 41 || typ == 65037 || typ == 65038 {
+            break;
+        }
+        pos += 4 + len;
+        bounds.push(pos);
+    }
+    if bounds.len() < 2 {
+        return;
+    }
+    let concrete = (seed_byte & 0xf0) | 0x0a;
+    let at = bounds[(seed_byte as usize) % bounds.len()];
+    let total_now = u16at(bytes, ext_start) + 4;
+    bytes.splice(at..at, [concrete, concrete, 0, 0]);
+    bytes[ext_start] = (total_now >> 8) as u8;
+    bytes[ext_start + 1] = total_now as u8;
+}
+
 impl ClientHelloPayload {
     pub(crate) fn ech_inner_encoding(&self, to_compress: Vec<ExtensionType>) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -1354,7 +1395,9 @@ impl ClientHelloPayload {
         let to_compress = match purpose {
             Encoding::EchInnerHello { to_compress } if !to_compress.is_empty() => to_compress,
             _ => {
+                let ext_start = bytes.len();
                 self.extensions.encode(bytes);
+                grease_insert_extension(bytes, ext_start, self.random.0[2]);
                 return;
             }
         };
